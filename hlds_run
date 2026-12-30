@@ -737,8 +737,15 @@ debugcore() {
 			# k0-k7 AVX-512 mask registers a 32-bit server never uses.
 			# KEEP the '?? ()' stack frames - stripped or anonymous, they
 			# ARE the backtrace.
-			"$GDB" -nx "$HL" "$CORE_FILE" -x "$GDB_CMDS_FILE" -batch 2>&1 | \
-				sed -e '/No symbol table info available/d' \
+			# Keep the optional lookup outside -x: a missing symbol or bad
+			# pointer would stop the command file. Cast for stripped modules.
+			"$GDB" -nx "$HL" "$CORE_FILE" -batch \
+				-ex 'printf "Last AMXX plugin: %s\n", (char *)amxx_last_plugin' \
+				-x "$GDB_CMDS_FILE" 2>&1 | \
+				sed -e '/^No symbol "amxx_last_plugin" in current context\./d' \
+					-e '1,/^=== Stacktrace ===$/ { /^No symbol table is loaded\.  Use the "file" command\.$/d; }' \
+					-e '/^Last AMXX plugin: \((null)\|Cannot access memory at address .*\)\?$/d' \
+					-e '/No symbol table info available/d' \
 					-e '/in core file too small\./d' \
 					-e '/during file-backed mapping note processing/d' \
 					-e '/^\[New LWP [0-9][0-9]*\]$/d' \
