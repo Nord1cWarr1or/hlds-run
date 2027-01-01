@@ -4,7 +4,7 @@
 #   tests/run.sh [path/to/hlds_run] [test-letters]     e.g. tests/run.sh ./hlds_run AC
 #
 # Needs: bash, util-linux script, coreutils, procps (pgrep/pkill); tmux for J-L
-# (skipped without it). Slow part:
+# (skipped without it). N needs cc, gdb and local core dumps. Slow part:
 # test C pushes 260 MiB through the pty (seconds to a minute).
 # TEST_SHELL picks $SHELL for `script` (default fish if installed, else bash):
 # script re-parses its -c command through $SHELL.
@@ -209,6 +209,33 @@ if want M; then echo "M: SIGTERM to the wrapper stops the server at once"; clean
 	chk "server gone" 'gone_within $tag 2'
 	chk "stop logged" 'oplog | grep -q "Received SIGTERM - stopping the server"'
 	chk "private directory removed" '[ -z "$(ls -A "$TMPDIR")" ]'
+fi
+
+if want N; then echo "N: optional AMXX plugin name in core reports"
+	if ! command -v cc >/dev/null || ! command -v gdb >/dev/null || [[ $(cat /proc/sys/kernel/core_pattern) != core* ]]; then
+		echo "  SKIP (needs cc, gdb and local core files)"
+	else
+		cat > amxx.c <<'EOF'
+#include <stdlib.h>
+#ifdef PLUGIN
+const char *volatile amxx_last_plugin = PLUGIN;
+#endif
+int main(void) { abort(); }
+EOF
+		for plugin in '"example.amxx"' 0 '(char *)1' '""' ''; do
+			clean
+			flags=()
+			[[ -n "$plugin" ]] && flags+=("-DPLUGIN=$plugin")
+			cc -rdynamic -s "${flags[@]}" -o amxx amxx.c || exit 2
+			timeout 120 "$W" -binary ./amxx -game valve -norestart -debug > op.log 2>&1
+			chk "backtrace retained (plugin=${plugin:-absent})" 'grep -Fxq "=== Stacktrace ===" crash_report_*'
+			if [[ $plugin == '"example.amxx"' ]]; then
+				chk "name from stripped binary" 'grep -Fxq "Last AMXX plugin: example.amxx" crash_report_*'
+			else
+				chk "no plugin line or lookup error" '! grep -Eq "^Last AMXX plugin:|^No symbol .*amxx_last_plugin|^No symbol table is loaded" crash_report_*'
+			fi
+		done
+	fi
 fi
 
 clean
