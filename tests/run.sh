@@ -4,7 +4,7 @@
 #   tests/run.sh [path/to/hlds_run] [test-letters]     e.g. tests/run.sh ./hlds_run AC
 #
 # Needs: bash, util-linux script, coreutils, procps (pgrep/pkill); tmux for J-L
-# (skipped without it). N needs cc, gdb and local core dumps. Slow part:
+# (skipped without it). N needs cc and gdb (ptrace allowed). Slow part:
 # test C pushes 260 MiB through the pty (seconds to a minute).
 # TEST_SHELL picks $SHELL for `script` (default fish if installed, else bash):
 # script re-parses its -c command through $SHELL.
@@ -212,21 +212,39 @@ if want M; then echo "M: SIGTERM to the wrapper stops the server at once"; clean
 fi
 
 if want N; then echo "N: optional AMXX plugin name in core reports"
-	if ! command -v cc >/dev/null || ! command -v gdb >/dev/null || [[ $(cat /proc/sys/kernel/core_pattern) != core* ]]; then
-		echo "  SKIP (needs cc, gdb and local core files)"
+	if ! command -v cc >/dev/null || ! command -v gdb >/dev/null; then
+		echo "  SKIP (needs cc and gdb)"
 	else
+		# gdb takes the dump ahead of the wrapper run, so the test does not
+		# depend on kernel.core_pattern or ulimit -c. Under gdb the program
+		# aborts; under the wrapper it puts that dump into the server
+		# directory and exits like a SIGABRT crash.
 		cat > amxx.c <<'EOF'
+#include <stdio.h>
 #include <stdlib.h>
+#include <unistd.h>
+#include <utime.h>
 #ifdef PLUGIN
 const char *volatile amxx_last_plugin = PLUGIN;
 #endif
-int main(void) { abort(); }
+int main(void) {
+	if (utime("saved.core", NULL) == 0 && rename("saved.core", "core") == 0)
+		_exit(134);
+	abort();
+}
 EOF
 		for plugin in '"example.amxx"' 0 '(char *)1' '""' ''; do
 			clean
 			flags=()
 			[[ -n "$plugin" ]] && flags+=("-DPLUGIN=$plugin")
 			cc -rdynamic -s "${flags[@]}" -o amxx amxx.c || exit 2
+			rm -f saved.core
+			gdb -nx -batch -ex 'set startup-with-shell off' -ex run \
+				-ex 'generate-core-file saved.core' ./amxx > gdb.log 2>&1
+			if [[ ! -s saved.core ]]; then
+				echo "  SKIP (gdb could not dump a process here: $(tail -n 1 gdb.log))"
+				break
+			fi
 			timeout 120 "$W" -binary ./amxx -game valve -norestart -debug > op.log 2>&1
 			chk "backtrace retained (plugin=${plugin:-absent})" 'grep -Fxq "=== Stacktrace ===" crash_report_*'
 			if [[ $plugin == '"example.amxx"' ]]; then
